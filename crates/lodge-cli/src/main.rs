@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
 use lodge_core::backend::{Hypervisor, Level, RunOptions, validate_for_host};
-use lodge_core::config::{DisplayConfig, GuestOs, NetworkMode, NewVm, VmConfig};
+use lodge_core::config::{DiskBus, DisplayConfig, Gpu, GuestOs, NetworkMode, NewVm, VmConfig};
 use lodge_core::host::HostInfo;
 use lodge_core::library::Library;
 use lodge_core::size::{format_size, parse_size};
@@ -58,7 +58,44 @@ enum Command {
         tpm: bool,
         #[arg(long)]
         no_tpm: bool,
+        /// Windows on a Mac: install Windows by itself, with no typing.
+        /// Needs --iso (Windows 11 Arm64) and --drivers-iso (virtio-win)
+        #[arg(long)]
+        unattended: bool,
+        /// With --unattended: the Windows account to create (default: your
+        /// Mac user name). Lodge asks for its password.
+        #[arg(long)]
+        user: Option<String>,
+        /// With --unattended: say that you have read and accept Microsoft's
+        /// license terms for Windows. Without it, Setup stops at the license
+        /// page for you to accept, then carries on by itself
+        #[arg(long)]
+        accept_windows_license: bool,
+        /// With --unattended: Windows' language, matching the ISO
+        #[arg(long, default_value = "en-US")]
+        language: String,
+        /// With --unattended: leave Remote Desktop off
+        #[arg(long)]
+        no_rdp: bool,
+        /// With --unattended: leave Windows' power and visual settings alone
+        #[arg(long)]
+        no_guest_tweaks: bool,
+        /// With --unattended: after the first sign-in, run Windows' own
+        /// benchmarks, report the numbers (`lodge report`) and shut down
+        #[arg(long)]
+        benchmark: bool,
+        /// Windows on a Mac: nvme or virtio (default: virtio with
+        /// --unattended, which loads its driver; nvme otherwise)
+        #[arg(long)]
+        disk_bus: Option<String>,
     },
+    /// Save a running VM to disk and stop it; `lodge start` resumes it
+    Suspend { name: String },
+    /// Open the VM in Remote Desktop (Windows VMs on a Mac): sharper,
+    /// resizable and smoother than the VM window
+    Rdp { name: String },
+    /// Show what the guest reported: install finished, drivers, benchmarks
+    Report { name: String },
     /// List VMs and whether they're running
     #[command(alias = "ls")]
     List,
@@ -88,6 +125,10 @@ enum Command {
         iso: Option<PathBuf>,
         #[arg(long)]
         drivers_iso: Option<PathBuf>,
+        /// Windows on a Mac: ramfb (works everywhere, 800x600) or virtio
+        /// (any size; needs the viogpudo driver in Windows)
+        #[arg(long)]
+        gpu: Option<String>,
     },
     /// Detach the installer and driver ISOs so the VM boots from its own disk
     Eject { name: String },
@@ -141,7 +182,21 @@ fn run(cli: Cli) -> Result<()> {
             no_network,
             tpm,
             no_tpm,
+            unattended,
+            user,
+            accept_windows_license,
+            language,
+            no_rdp,
+            no_guest_tweaks,
+            benchmark,
+            disk_bus,
         } => {
+            let host = HostInfo::detect();
+            let cpus = cpus.or_else(|| {
+                (os == GuestOs::Windows)
+                    .then(|| host.suggested_windows_cpus())
+                    .flatten()
+            });
             let req = NewVm {
                 name,
                 guest: os,
@@ -164,7 +219,48 @@ fn run(cli: Cli) -> Result<()> {
                     None
                 },
             };
-            create(hv.as_ref(), &library, req)
+            let auto = if unattended {
+                Some(AutoInstall {
+                    user,
+                    accept_license: accept_windows_license,
+                    language,
+                    remote_desktop: !no_rdp,
+                    guest_tweaks: !no_guest_tweaks,
+                    benchmark,
+                })
+            } else {
+                if user.is_some() || accept_windows_license || benchmark {
+                    bail!("--user, --accept-windows-license and --benchmark go with --unattended");
+                }
+                None
+            };
+            let disk_bus = match disk_bus.as_deref() {
+                None if unattended => DiskBus::Virtio,
+                None => DiskBus::Nvme,
+                Some("nvme") => DiskBus::Nvme,
+                Some("virtio") => DiskBus::Virtio,
+                Some(other) => bail!("--disk-bus is nvme or virtio, not '{other}'"),
+            };
+            create(hv.as_ref(), &library, req, auto, disk_bus)
+        }
+        Command::Suspend { name } => {
+            let vm = library.get(&name)?;
+            println!("{}", hv.suspend(&vm)?);
+            Ok(())
+        }
+        Command::Rdp { name } => rdp(&library, &name),
+        Command::Report { name } => {
+            let vm = library.get(&name)?;
+            let lines = lodge_qemu::report::read(&vm);
+            if lines.is_empty() {
+                println!(
+                    "'{name}' hasn't reported anything yet. Lodge-installed Windows reports once it has finished installing and signed in for the first time."
+                );
+            }
+            for l in &lines {
+                println!("{}", lodge_qemu::report::describe(l));
+            }
+            Ok(())
         }
         Command::List => list(hv.as_ref(), &library),
         Command::Info { name } => info(hv.as_ref(), &library, &name),
@@ -173,7 +269,12 @@ fn run(cli: Cli) -> Result<()> {
             for w in validate_for_host(&vm.config, &hv.capabilities(), &HostInfo::detect())? {
                 eprintln!("warning: {w}");
             }
-            println!("Starting '{}' with {}...", vm.name(), hv.engine(&vm.config));
+            let verb = if hv.state(&vm)? == lodge_core::backend::VmState::Suspended {
+                "Resuming"
+            } else {
+                "Starting"
+            };
+            println!("{verb} '{}' with {}...", vm.name(), hv.engine(&vm.config));
             hv.start(&vm, &RunOptions { headless })?;
             Ok(())
         }
@@ -193,7 +294,14 @@ fn run(cli: Cli) -> Result<()> {
             memory,
             iso,
             drivers_iso,
+            gpu,
         } => {
+            let gpu = match gpu.as_deref() {
+                None => None,
+                Some("ramfb") => Some(Gpu::Ramfb),
+                Some("virtio") => Some(Gpu::Virtio),
+                Some(other) => bail!("--gpu is ramfb or virtio, not '{other}'"),
+            };
             let iso = iso.as_deref().map(absolute_iso).transpose()?;
             let drivers_iso = drivers_iso.as_deref().map(absolute_iso).transpose()?;
             let memory = memory.as_deref().map(parse_size).transpose()?;
@@ -209,6 +317,9 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 if drivers_iso.is_some() {
                     cfg.drivers_media = drivers_iso.clone();
+                }
+                if let Some(g) = gpu {
+                    cfg.qemu.gpu = g;
                 }
             })
         }
@@ -259,9 +370,101 @@ fn doctor(hv: &dyn Hypervisor, library: &Library) -> Result<()> {
     }
 }
 
-fn create(hv: &dyn Hypervisor, library: &Library, req: NewVm) -> Result<()> {
+/// Choices for `lodge create --unattended`.
+struct AutoInstall {
+    user: Option<String>,
+    accept_license: bool,
+    language: String,
+    remote_desktop: bool,
+    guest_tweaks: bool,
+    benchmark: bool,
+}
+
+/// A free TCP port on this computer, for Remote Desktop.
+fn free_port() -> Result<u16> {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").context("finding a free port")?;
+    Ok(l.local_addr()?.port())
+}
+
+/// Asks for the Windows account's password, unless the environment gives
+/// one (for scripts such as scripts/win11-e2e.sh).
+fn windows_password(user: &str) -> Result<String> {
+    if let Ok(p) = std::env::var("LODGE_WINDOWS_PASSWORD") {
+        return Ok(p);
+    }
+    loop {
+        let a = rpassword::prompt_password(format!("Password for the Windows account '{user}': "))?;
+        if a.is_empty() {
+            eprintln!("Windows' Remote Desktop refuses accounts without a password; please choose one.");
+            continue;
+        }
+        let b = rpassword::prompt_password("Type it again: ")?;
+        if a == b {
+            return Ok(a);
+        }
+        eprintln!("Those didn't match; try again.");
+    }
+}
+
+fn create(
+    hv: &dyn Hypervisor,
+    library: &Library,
+    req: NewVm,
+    auto: Option<AutoInstall>,
+    disk_bus: DiskBus,
+) -> Result<()> {
     let caps = hv.capabilities();
-    let config = VmConfig::from_request(req, caps.arch, caps.disk_format)?;
+    let mut config = VmConfig::from_request(req, caps.arch, caps.disk_format)?;
+    config.qemu.disk_bus = disk_bus;
+    let mut unattend = None;
+    if let Some(auto) = &auto {
+        if cfg!(windows) {
+            bail!("--unattended is for Windows VMs on a Mac so far");
+        }
+        if config.guest != GuestOs::Windows {
+            bail!("--unattended installs Windows; add --os windows");
+        }
+        if config.install_media.is_none() {
+            bail!("--unattended needs the Windows 11 Arm64 ISO: --iso <file>");
+        }
+        let Some(virtio) = config.drivers_media.clone() else {
+            bail!("--unattended needs the virtio-win drivers ISO: --drivers-iso <virtio-win.iso>");
+        };
+        let user = match &auto.user {
+            Some(u) => u.clone(),
+            None => std::env::var("USER").unwrap_or_else(|_| "lodge".into()),
+        };
+        if user.is_empty()
+            || user.len() > 20
+            || user.contains([
+                '"', '/', '\\', '[', ']', ':', ';', '|', '=', ',', '+', '*', '?', '<', '>', '@',
+            ])
+        {
+            bail!(
+                "'{user}' can't be a Windows user name; pick one with --user (letters, digits, spaces, - and _)"
+            );
+        }
+        if auto.remote_desktop {
+            config.qemu.rdp_port = Some(free_port()?);
+        }
+        config.qemu.installing = true;
+        let password = windows_password(&user)?;
+        unattend = Some((
+            lodge_qemu::unattend::Unattend {
+                computer_name: lodge_qemu::unattend::computer_name(&config.name),
+                time_zone: lodge_qemu::unattend::windows_time_zone(&lodge_qemu::unattend::host_time_zone())
+                    .to_string(),
+                user,
+                password,
+                language: auto.language.clone(),
+                remote_desktop: auto.remote_desktop,
+                guest_tweaks: auto.guest_tweaks,
+                accept_license: auto.accept_license,
+                benchmark: auto.benchmark,
+            },
+            virtio,
+        ));
+    }
     for w in validate_for_host(&config, &caps, &HostInfo::detect())? {
         eprintln!("warning: {w}");
     }
@@ -273,7 +476,89 @@ fn create(hv: &dyn Hypervisor, library: &Library, req: NewVm) -> Result<()> {
     }
     let vm = library.create(config, hv)?;
     println!("Created '{}' in {}", vm.name(), vm.dir.display());
+    if let Some((u, virtio)) = &unattend {
+        let made = lodge_qemu::unattend::build_setup_disk(&vm, u, virtio);
+        match made {
+            Ok(drivers) => {
+                // The setup CD replaces the virtio-win ISO.
+                let mut vm = vm.clone();
+                vm.config.drivers_media = None;
+                vm.save()?;
+                println!(
+                    "Windows will install itself, with drivers for: {}.",
+                    drivers.join(", ")
+                );
+                if !u.accept_license {
+                    println!(
+                        "Setup will stop once, at Microsoft's license terms, for you to read and accept. Then it carries on by itself (add --accept-windows-license to skip that page)."
+                    );
+                }
+                println!(
+                    "The account '{}' and its password are on the VM's setup CD until the install finishes; Lodge deletes it then.",
+                    u.user
+                );
+                println!(
+                    "Windows will be the Pro edition, not yet activated; enter your own product key in Windows' Settings to activate it."
+                );
+            }
+            Err(e) => {
+                let _ = library.delete(vm.name(), hv);
+                return Err(e).context("preparing the unattended install");
+            }
+        }
+    }
     println!("Start it with: lodge start {}", vm.name());
+    Ok(())
+}
+
+/// Writes a Remote Desktop file for the VM and opens it. On a Mac, the
+/// free "Windows App" from the App Store opens it.
+fn rdp(library: &Library, name: &str) -> Result<()> {
+    let vm = library.get(name)?;
+    let Some(port) = vm.config.qemu.rdp_port else {
+        bail!(
+            "'{name}' has no Remote Desktop port; only Windows VMs made with `lodge create --unattended` get one"
+        );
+    };
+    // Settings, one per line: where to connect, resize the Windows desktop
+    // to the window, use the Mac's full screen resolution, and let the
+    // client pick the best image codec for the connection.
+    let text = format!(
+        "full address:s:127.0.0.1:{port}\r\n\
+         prompt for credentials:i:1\r\n\
+         dynamic resolution:i:1\r\n\
+         smart sizing:i:0\r\n\
+         screen mode id:i:1\r\n\
+         desktopwidth:i:{w}\r\n\
+         desktopheight:i:{h}\r\n\
+         session bpp:i:32\r\n\
+         connection type:i:7\r\n\
+         networkautodetect:i:0\r\n\
+         bandwidthautodetect:i:0\r\n\
+         audiomode:i:0\r\n\
+         redirectclipboard:i:1\r\n\
+         use multimon:i:0\r\n",
+        w = vm.config.display.width,
+        h = vm.config.display.height,
+    );
+    let file = vm.dir.join(format!("{name}.rdp"));
+    std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))?;
+    println!("Remote Desktop file: {}", file.display());
+    #[cfg(target_os = "macos")]
+    {
+        let ok = std::process::Command::new("open")
+            .arg(&file)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            println!("Install Microsoft's free \"Windows App\" from the App Store, then run this again.");
+        }
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("mstsc").arg(&file).spawn()?;
+    }
     Ok(())
 }
 
@@ -350,6 +635,22 @@ fn info(hv: &dyn Hypervisor, library: &Library, name: &str) -> Result<()> {
         }
     );
     println!("TPM:        {}", if c.tpm { "on" } else { "off" });
+    if lodge_qemu::prefers_qemu(c.guest) && cfg!(target_os = "macos") {
+        let q = &c.qemu;
+        println!(
+            "QEMU:       {:?} disk, {:?} display{}{}",
+            q.disk_bus,
+            q.gpu,
+            q.rdp_port
+                .map(|p| format!(", Remote Desktop on 127.0.0.1:{p}"))
+                .unwrap_or_default(),
+            if q.installing {
+                ", Windows still installing"
+            } else {
+                ""
+            }
+        );
+    }
     println!("Folder:     {}", vm.dir.display());
     Ok(())
 }

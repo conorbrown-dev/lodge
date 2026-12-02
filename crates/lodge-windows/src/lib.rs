@@ -82,6 +82,15 @@ impl Hypervisor for HyperV {
         })
     }
 
+    fn suspend(&self, vm: &VmBundle) -> Result<String> {
+        runner::run(&script::suspend(vm))?;
+        Ok(format!(
+            "Suspended '{}'. `lodge start {}` resumes it.",
+            vm.name(),
+            vm.name()
+        ))
+    }
+
     fn state(&self, vm: &VmBundle) -> Result<VmState> {
         let out = runner::run(&script::state(vm))?;
         Ok(map_state(out.trim()))
@@ -100,7 +109,8 @@ pub fn map_state(s: &str) -> VmState {
         "Starting" => VmState::Starting,
         "Stopping" | "Saving" | "Pausing" => VmState::Stopping,
         // A saved VM still owns its memory image, so treat it like paused.
-        "Paused" | "Saved" => VmState::Paused,
+        "Paused" => VmState::Paused,
+        "Saved" => VmState::Suspended,
         "Missing" => VmState::Other("missing from Hyper-V".into()),
         other => VmState::Other(other.to_lowercase()),
     }

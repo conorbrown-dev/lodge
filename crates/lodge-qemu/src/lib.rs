@@ -14,7 +14,10 @@
 //! on Linux with QEMU's software CPU (see `tests/smoke.rs`).
 
 mod args;
+pub mod iso;
+pub mod report;
 pub mod tools;
+pub mod unattend;
 
 #[cfg(unix)]
 mod lock;
@@ -23,11 +26,11 @@ pub mod qmp;
 #[cfg(unix)]
 mod run;
 
-pub use args::{Accel, Display, build_args, prefers_qemu};
+pub use args::{Accel, Display, Launch, build_args, prefers_qemu};
 pub use tools::{Firmware, Tools};
 
 #[cfg(unix)]
-pub use run::{check_host, provision, run, state, stop};
+pub use run::{check_host, provision, run, state, stop, suspend};
 
 use std::path::PathBuf;
 
@@ -66,4 +69,24 @@ pub fn tpm_socket_path(vm: &VmBundle) -> PathBuf {
 
 fn short_id(vm: &VmBundle) -> String {
     vm.config.id.simple().to_string()[..12].to_string()
+}
+
+/// Lines of JSON the guest sends back (see `unattend.rs`).
+pub fn guest_report_path(vm: &VmBundle) -> PathBuf {
+    vm.dir.join("guest-report.log")
+}
+
+/// The VM's saved memory and device state while it's suspended.
+pub fn suspend_state_path(vm: &VmBundle) -> PathBuf {
+    vm.dir.join("suspended.state")
+}
+
+/// Notes on how the state above was saved, which resuming has to match.
+pub fn suspend_info_path(vm: &VmBundle) -> PathBuf {
+    vm.dir.join("suspended.json")
+}
+
+/// True while the VM is suspended to disk.
+pub fn is_suspended(vm: &VmBundle) -> bool {
+    suspend_info_path(vm).is_file() && suspend_state_path(vm).is_file()
 }

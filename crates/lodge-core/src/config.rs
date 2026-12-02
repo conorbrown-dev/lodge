@@ -154,6 +154,57 @@ impl Default for NetworkConfig {
     }
 }
 
+/// How the main disk is wired into a QEMU VM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DiskBus {
+    /// An emulated NVMe drive. Windows has the driver built in, so it works
+    /// with any installer, but every disk request is a trip through a fully
+    /// emulated controller, and QEMU can't save the VM's state with it.
+    #[default]
+    Nvme,
+    /// virtio-blk, a disk designed for VMs: far fewer round trips per
+    /// request, its own I/O thread, and suspend works. Windows needs the
+    /// virtio-win "viostor" driver, which unattended installs load for you.
+    Virtio,
+}
+
+/// The VM's graphics card under QEMU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Gpu {
+    /// A plain framebuffer every OS can draw on, stuck at 800x600 in
+    /// Windows. Used while Windows installs.
+    #[default]
+    Ramfb,
+    /// virtio-gpu: any resolution, resizes with the window. Windows needs
+    /// the virtio-win "viogpudo" driver.
+    Virtio,
+}
+
+/// Settings only the QEMU engine uses (Windows VMs on a Mac).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct QemuSettings {
+    pub disk_bus: DiskBus,
+    pub gpu: Gpu,
+    /// Port on this computer (127.0.0.1 only) forwarded to the guest's
+    /// Remote Desktop, so `lodge rdp` can connect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rdp_port: Option<u16>,
+    /// Windows is still installing itself from Lodge's answer file. While
+    /// true, Lodge attaches its setup CD, presses Enter at "Press any key
+    /// to boot from CD", and lets the disk skip flushes to speed the install.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub installing: bool,
+}
+
+impl QemuSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The complete description of one VM.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmConfig {
@@ -183,6 +234,8 @@ pub struct VmConfig {
     /// swtpm for Windows VMs on a Mac.
     #[serde(default)]
     pub tpm: bool,
+    #[serde(default, skip_serializing_if = "QemuSettings::is_default")]
+    pub qemu: QemuSettings,
 }
 
 fn default_true() -> bool {
@@ -243,6 +296,7 @@ impl VmConfig {
             // Windows 11 refuses to install without a TPM, so turn it on for
             // Windows guests unless the user said otherwise.
             tpm: req.tpm.unwrap_or(windows),
+            qemu: QemuSettings::default(),
         };
         cfg.validate_basic()?;
         Ok(cfg)

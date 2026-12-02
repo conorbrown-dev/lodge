@@ -25,6 +25,9 @@ lodge list                           all VMs and their state
 lodge info <name>                    one VM's settings
 lodge start <name>                   boot it in a window (--headless for a serial console on macOS)
 lodge stop <name>                    ask the guest to shut down (--force turns it off)
+lodge suspend <name>                 save a running VM to disk; `lodge start` resumes it in seconds
+lodge rdp <name>                     open a Windows VM in Remote Desktop (sharper and smoother)
+lodge report <name>                  what Windows reported: install done, drivers, benchmarks
 lodge set <name> --memory 8G         change CPUs, memory or ISOs while stopped
 lodge eject <name>                   detach the installer (and drivers ISO) once the OS is installed
 lodge delete <name>                  delete the VM and its disk (asks you to type the name)
@@ -71,9 +74,10 @@ folder. Set `LODGE_DEBUG=1` to print the QEMU command for Windows VMs.
 
 Apple's Virtualization framework can't run Windows: it has no TPM chip, and
 its virtual hardware has no Windows drivers. So for Windows guests Lodge runs
-QEMU instead, still on Apple's hypervisor, so the CPU runs at full speed. Its
-screen is a plain one with no 3D acceleration, so expect it to feel slower
-than Parallels for graphics.
+QEMU instead, still on Apple's hypervisor, so the CPU runs at full speed.
+There's no 3D acceleration, so for the smoothest picture use Remote Desktop
+(`lodge rdp`). [docs/PERFORMANCE.md](docs/PERFORMANCE.md) explains every
+speed choice in plain words.
 
 1. Install QEMU and swtpm (the virtual TPM chip), then build and sign as
    above and check `lodge doctor` shows no warnings for Windows VMs:
@@ -84,35 +88,44 @@ than Parallels for graphics.
 2. Download two ISOs:
    - **Windows 11 for ARM64** from Microsoft's Windows 11 download page
      (pick the Arm64 ISO, not the usual x64 one).
-   - **virtio-win**, the drivers Windows needs for the network card, from
-     the Fedora virtio-win project ("latest-virtio/virtio-win.iso").
-3. Create and start the VM:
+   - **virtio-win**, the drivers Windows needs for the disk, network and
+     display, from the Fedora virtio-win project
+     ("latest-virtio/virtio-win.iso").
+3. Create the VM and start it. Windows installs itself:
    ```
-   ./target/release/lodge create win11 --os windows --iso ~/Downloads/<Win11 Arm64>.iso --drivers-iso ~/Downloads/virtio-win.iso
+   ./target/release/lodge create win11 --os windows --unattended \
+       --iso ~/Downloads/<Win11 Arm64>.iso --drivers-iso ~/Downloads/virtio-win.iso
    ./target/release/lodge start win11
    ```
-   A QEMU window opens. Click in it and press a key when it says "Press any
-   key to boot from CD or DVD" (it only waits a few seconds; if you miss it,
-   `lodge stop win11 --force` and start again).
-4. Windows setup needs two nudges, because Lodge's firmware has no Secure
-   Boot and the network driver isn't in Windows yet:
-   - On the **first setup screen** (language), before clicking Next, press
-     Shift+F10, type `regedit`, and under `HKEY_LOCAL_MACHINE\SYSTEM\Setup`
-     create a key named `LabConfig` with a DWORD value
-     `BypassSecureBootCheck` set to `1`. Close regedit and carry on. (The TPM
-     check passes on its own.) Some setup screens have no Back button, which
-     is why this comes first.
-   - At the **network** step, press Shift+F10 and run `OOBE\BYPASSNRO`.
-     The VM restarts; then choose "I don't have internet" and make a local
-     account.
-5. Once on the desktop, open Device Manager, right-click the Ethernet
-   controller, choose Update driver, and browse to the `NetKVM` folder on
-   the virtio-win drive. Then `lodge stop win11`, `lodge eject win11`, and
-   start it again.
+   Lodge asks for a password for your Windows account (named after your Mac
+   user; `--user` picks another). A window opens and Windows installs,
+   restarting a few times. It stops once, at Microsoft's license terms, for
+   you to accept; pass `--accept-windows-license` to `create` if you've read
+   and accept them already. Then it signs in, installs the remaining
+   drivers, and Lodge switches the VM to its everyday settings.
+4. Use it: `lodge start win11` for the VM window, or `lodge rdp win11` to
+   connect with Microsoft's free **Windows App** from the App Store (sharp
+   Retina picture, any window size, copy and paste). `lodge suspend win11`
+   saves it with everything open; the next `lodge start` resumes it.
 
-The screen starts at 800x600. To make it bigger, press Esc (or F2) while
-the TianoCore logo shows, then Device Manager > OVMF Platform Configuration >
-Change Preferred Resolution.
+Windows installs as the Pro edition, not yet activated: enter your own
+product key in Settings > System > Activation. Your account password is on
+the VM's setup CD until the install finishes; Lodge deletes it then.
+
+To test it all in one go (install, Windows' own benchmarks, boot, suspend
+and resume times, written to a summary file):
+
+```
+scripts/win11-e2e.sh --iso ~/Downloads/<Win11 Arm64>.iso --drivers ~/Downloads/virtio-win.iso
+```
+
+**Installing by hand** still works: leave out `--unattended`. Then press a
+key at "Press any key to boot from CD or DVD"; on Setup's first screen press
+Shift+F10, run `regedit`, and under `HKEY_LOCAL_MACHINE\SYSTEM\Setup` add a
+key `LabConfig` with a DWORD `BypassSecureBootCheck` = 1; at the network step
+press Shift+F10 and run `OOBE\BYPASSNRO`; once on the desktop, install the
+NetKVM driver from the virtio-win drive in Device Manager. Such VMs use an
+NVMe disk, which can't be suspended.
 
 ## Trying it on Windows
 

@@ -142,6 +142,15 @@ impl Hypervisor for MacHost {
         Ok(())
     }
 
+    fn suspend(&self, vm: &VmBundle) -> Result<String> {
+        if uses_qemu(&vm.config) {
+            return lodge_qemu::suspend(vm);
+        }
+        Err(Error::Unsupported(
+            "suspend works for Windows VMs so far; Linux VMs (Apple's engine) can only shut down".into(),
+        ))
+    }
+
     fn state(&self, vm: &VmBundle) -> Result<VmState> {
         if uses_qemu(&vm.config) {
             return Ok(lodge_qemu::state(vm));

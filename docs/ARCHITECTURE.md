@@ -143,8 +143,22 @@ Apple engine, `lodge start` stays open while the VM runs; QEMU runs in its
 own process group so Ctrl-C there becomes a clean shutdown instead of
 killing QEMU mid-write.
 
-Trade-offs against Parallels: no Secure Boot (setup needs one registry
-setting), no 3D graphics, and QEMU must be installed separately (it's GPL,
+`lodge create --unattended` adds a small **setup CD** (`setup.iso`, a CD so
+Windows can never number it "disk 0" and wipe it)
+holding Windows' answer file, the ARM64 virtio drivers (read straight out of
+the virtio-win ISO by Lodge's own ISO reader, `iso.rs`) and a first-sign-in
+script. Those VMs use paravirtual devices: a virtio-blk disk on its own I/O
+thread, virtio-gpu once its driver is in, and Remote Desktop forwarded to a
+local port. Windows reports back through QEMU's `guestfwd`, which turns a
+connection to 10.0.2.100:6000 into lines appended to `guest-report.log`; when
+the "ready" line arrives, Lodge detaches the ISOs and setup CD and switches
+to everyday settings. `lodge suspend` saves the VM with QEMU's migration to
+a file (with `mapped-ram` and parallel `multifd` writes on QEMU 9+) and the
+next start resumes from it. [PERFORMANCE.md](PERFORMANCE.md) explains each
+choice.
+
+Trade-offs against Parallels: no Secure Boot (the answer file skips that
+check), no 3D graphics, and QEMU must be installed separately (it's GPL,
 so Lodge runs it as a separate program rather than bundling it). The command
 builder is unit-tested everywhere, and CI boots the firmware and TPM on
 Linux with QEMU's software CPU.
@@ -175,7 +189,7 @@ command, which doesn't matter for start/stop.
   window come first because they prove the backends.
 - Windows on Intel Macs (the QEMU engine only builds ARM VMs so far).
 - Shared folders, clipboard sharing, sound, USB passthrough.
-- Snapshots.
+- Snapshots (suspend and resume is built; disk snapshots aren't).
 - Downloading ISOs for you.
 
 ## What's next, in a sensible order
@@ -185,9 +199,9 @@ command, which doesn't matter for start/stop.
    manager would launch each VM as its own `lodge start` process, so a
    crashing VM can't take the manager down, and on macOS each VM keeps its
    own native window.
-2. **Smoother Windows on the Mac**: Secure Boot firmware and an unattended
-   setup file so the registry and network steps happen by themselves, and
-   the virtio GPU driver for larger, resizable screens.
+2. **Instant Windows VMs**: APFS clones of an installed, suspended Windows
+   (disk and saved state) so a new VM or a snapshot takes a second and no
+   extra space. Secure Boot firmware.
 3. **Shared folders** (virtiofs on macOS; on Windows, SMB or Hyper-V's
    enhanced session), and **clipboard** (Apple's framework supports the SPICE
    clipboard agent).

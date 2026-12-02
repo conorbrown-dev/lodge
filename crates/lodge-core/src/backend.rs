@@ -70,6 +70,8 @@ pub enum VmState {
     Starting,
     Running,
     Paused,
+    /// Saved to disk mid-run; the next start picks up where it left off.
+    Suspended,
     Stopping,
     Other(String),
 }
@@ -80,7 +82,7 @@ impl VmState {
     pub fn is_active(&self) -> bool {
         matches!(
             self,
-            VmState::Starting | VmState::Running | VmState::Paused | VmState::Stopping
+            VmState::Starting | VmState::Running | VmState::Paused | VmState::Suspended | VmState::Stopping
         )
     }
 }
@@ -92,6 +94,7 @@ impl std::fmt::Display for VmState {
             VmState::Starting => f.write_str("starting"),
             VmState::Running => f.write_str("running"),
             VmState::Paused => f.write_str("paused"),
+            VmState::Suspended => f.write_str("suspended"),
             VmState::Stopping => f.write_str("stopping"),
             VmState::Other(s) => f.write_str(s),
         }
@@ -128,6 +131,14 @@ pub trait Hypervisor {
     fn start(&self, vm: &VmBundle, opts: &RunOptions) -> Result<()>;
     /// Asks the guest to shut down, or pulls the plug if `force`.
     fn stop(&self, vm: &VmBundle, force: bool) -> Result<()>;
+    /// Saves the running VM's memory and devices to disk and stops it; the
+    /// next start resumes exactly where it was, open windows and all.
+    fn suspend(&self, _vm: &VmBundle) -> Result<String> {
+        Err(crate::Error::Unsupported(format!(
+            "{} can't suspend VMs yet",
+            self.name()
+        )))
+    }
     fn state(&self, vm: &VmBundle) -> Result<VmState>;
     /// Unregisters the VM from the hypervisor. The core deletes the folder
     /// afterwards.

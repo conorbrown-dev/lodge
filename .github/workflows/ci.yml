@@ -2,7 +2,10 @@
 # only place the platform backends are linked and unit-tested automatically;
 # booting a VM still needs a real Mac or Windows PC. On Linux, the QEMU engine
 # (used for Windows VMs on a Mac) boots its firmware and TPM with QEMU's
-# software CPU, which checks the whole QEMU command line for real.
+# software CPU, which checks the whole QEMU command line for real, and times
+# suspend and resume. GitHub's Mac runners are themselves VMs without nested
+# virtualization, so Windows itself can only be tested on a real Mac
+# (scripts/win11-e2e.sh).
 name: CI
 on:
   push:
@@ -19,12 +22,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - name: Tools for the ISO and setup-disk test
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso libxml2-utils
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --release -p lodge-cli
       - name: QEMU engine smoke test
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
           sudo apt-get install -y --no-install-recommends qemu-system-arm swtpm qemu-efi-aarch64
-          cargo test -p lodge-qemu -- --ignored
+          qemu-system-aarch64 --version | head -1
+          LODGE_SMOKE_TIMINGS="$RUNNER_TEMP/timings.txt" cargo test -p lodge-qemu -- --ignored --nocapture
+          { echo '### Suspend and resume (software CPU)'; echo '```'; cat "$RUNNER_TEMP/timings.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

@@ -195,10 +195,17 @@ pub fn start(vm: &VmBundle) -> String {
     ))
 }
 
+/// Hyper-V's own suspend: memory and devices go to disk, and the next
+/// Start-VM resumes from them.
+pub fn suspend(vm: &VmBundle) -> String {
+    wrap(&format!("{}Save-VM -Name $vmName\n", prelude(vm)))
+}
+
 pub fn stop(vm: &VmBundle, force: bool) -> String {
     let cmd = if force {
-        // Like pulling the power cord.
-        "Stop-VM -Name $vmName -TurnOff -Force -Confirm:$false\n"
+        // Like pulling the power cord. A suspended VM has no power to pull,
+        // so throw its saved state away instead.
+        "if ((Get-VM -Name $vmName).State -eq 'Saved') { Remove-VMSavedState -VMName $vmName } else { Stop-VM -Name $vmName -TurnOff -Force -Confirm:$false }\n"
     } else {
         // Asks the guest to shut down through Hyper-V's integration services.
         "Stop-VM -Name $vmName -Force -Confirm:$false\n"
