@@ -42,6 +42,10 @@ lodge-macos   lodge-windows
 (Apple         (Hyper-V via its
  Virtualization  PowerShell module)
  framework)
+   |
+   |  Windows guests
+   v
+lodge-qemu   (QEMU + swtpm, on Apple's Hypervisor framework)
 ```
 
 `Hypervisor` (in `lodge-core/src/backend.rs`) works like a C# interface. It
@@ -104,10 +108,46 @@ shut down (like pressing a power button), SIGKILL ends it at once.
 Requirements: macOS 13 or later, and the binary must be signed with the
 `com.apple.security.virtualization` entitlement (`scripts/macos-sign.sh`).
 
-Why Linux guests only on the Mac for now: Apple's framework can't give a
-guest a TPM or the drivers Windows on ARM expects, so Windows 11 on an M1
-would need full emulation (QEMU), which is out of scope for "lightweight".
-macOS guests are possible with the same framework and are on the list below.
+Why Windows doesn't use this framework: Apple's framework can't give a
+guest a TPM, and all its devices are "virtio" ones that Windows has no
+drivers for out of the box. Windows guests go to the QEMU engine below.
+macOS guests are possible with Apple's framework and are on the list below.
+
+### QEMU engine for Windows on the Mac (`lodge-qemu`)
+
+Parallels runs Windows on Apple Silicon by building its own virtual PC on
+Apple's low-level **Hypervisor framework**, which only provides the CPU and
+memory; Parallels supplies the firmware, TPM, devices and Windows drivers.
+Lodge gets the same structure without writing a virtual PC from scratch, by
+running **QEMU** with `-accel hvf`: QEMU provides the devices, and the guest's
+CPU still runs natively on Apple's hypervisor.
+
+The VM is assembled from parts Windows 11 for ARM can install on with no
+extra drivers:
+
+- QEMU's `virt` ARM board with UEFI firmware (edk2), copied into the VM
+  folder so a QEMU upgrade can't change it under an installed Windows.
+- An **NVMe** disk (Windows supports NVMe out of the box), backed by the same
+  sparse raw file the Apple engine uses.
+- A **TPM 2.0** chip. The chip's logic runs in `swtpm`, a separate program
+  Lodge starts first; its state (keys, BitLocker secrets) lives in the VM's
+  `tpm` folder.
+- USB keyboard and tablet, the installer and drivers ISOs as USB sticks, and
+  `ramfb`, a plain framebuffer that both the firmware and Windows' basic
+  display driver understand.
+- A virtio network card behind NAT, which needs the virtio-win NetKVM driver.
+
+`lodge stop` talks to QEMU over **QMP**, its JSON control socket:
+`system_powerdown` presses the power button, `quit` pulls the plug. Like the
+Apple engine, `lodge start` stays open while the VM runs; QEMU runs in its
+own process group so Ctrl-C there becomes a clean shutdown instead of
+killing QEMU mid-write.
+
+Trade-offs against Parallels: no Secure Boot (setup needs one registry
+setting), no 3D graphics, and QEMU must be installed separately (it's GPL,
+so Lodge runs it as a separate program rather than bundling it). The command
+builder is unit-tested everywhere, and CI boots the firmware and TPM on
+Linux with QEMU's software CPU.
 
 ### Windows backend (`lodge-windows`)
 
@@ -133,6 +173,7 @@ command, which doesn't matter for start/stop.
 
 - A manager window (list of VMs, create wizard). The CLI and the per-VM
   window come first because they prove the backends.
+- Windows on Intel Macs (the QEMU engine only builds ARM VMs so far).
 - Shared folders, clipboard sharing, sound, USB passthrough.
 - Snapshots.
 - Downloading ISOs for you.
@@ -144,16 +185,19 @@ command, which doesn't matter for start/stop.
    manager would launch each VM as its own `lodge start` process, so a
    crashing VM can't take the manager down, and on macOS each VM keeps its
    own native window.
-2. **Shared folders** (virtiofs on macOS; on Windows, SMB or Hyper-V's
+2. **Smoother Windows on the Mac**: Secure Boot firmware and an unattended
+   setup file so the registry and network steps happen by themselves, and
+   the virtio GPU driver for larger, resizable screens.
+3. **Shared folders** (virtiofs on macOS; on Windows, SMB or Hyper-V's
    enhanced session), and **clipboard** (Apple's framework supports the SPICE
    clipboard agent).
-3. **macOS guests on the Mac**, installed from Apple's restore images
+4. **macOS guests on the Mac**, installed from Apple's restore images
    (`VZMacOSRestoreImage`).
-4. **Snapshots**: APFS clones of the disk on macOS (instant and
+5. **Snapshots**: APFS clones of the disk on macOS (instant and
    space-free), Hyper-V checkpoints on Windows.
-5. **A native Rust Windows backend** using the Host Compute Service API
+6. **A native Rust Windows backend** using the Host Compute Service API
    (`computecore.dll`, what WSL2 and Windows Sandbox use) to drop PowerShell.
    Going further, the Windows Hypervisor Platform API would let Lodge run on
    Windows Home and own the whole virtual machine monitor, but that means
    writing device emulation, which is a big project.
-6. **Linux hosts** via KVM, completing the trio.
+7. **Linux hosts** via KVM, completing the trio.

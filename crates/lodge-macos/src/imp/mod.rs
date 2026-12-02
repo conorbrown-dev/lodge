@@ -8,25 +8,47 @@ use objc2_foundation::NSProcessInfo;
 use objc2_virtualization::VZVirtualMachine;
 
 use lodge_core::backend::{Capabilities, HostCheck, Hypervisor, RunOptions, VmState};
-use lodge_core::config::{Arch, DiskFormat, GuestOs};
+use lodge_core::config::{Arch, DiskFormat, GuestOs, VmConfig};
 use lodge_core::{Error, Result, VmBundle};
+use lodge_qemu::{Accel, Display, Tools};
 
-pub struct AppleVirtualization;
+/// The Mac backend. It has two engines:
+/// - Apple's Virtualization framework for Linux (and other UEFI systems):
+///   small, fast, no extra installs.
+/// - QEMU for Windows, because Apple's framework has no TPM and only
+///   devices Windows has no drivers for. QEMU still runs the guest's CPU
+///   at full speed through Apple's Hypervisor framework.
+pub struct MacHost;
 
-impl Hypervisor for AppleVirtualization {
+fn arch() -> Arch {
+    Arch::host().unwrap_or(Arch::Arm64)
+}
+
+fn uses_qemu(cfg: &VmConfig) -> bool {
+    lodge_qemu::prefers_qemu(cfg.guest)
+}
+
+impl Hypervisor for MacHost {
     fn name(&self) -> &'static str {
-        "Apple Virtualization"
+        "Apple Virtualization (QEMU for Windows)"
+    }
+
+    fn engine(&self, cfg: &VmConfig) -> &'static str {
+        if uses_qemu(cfg) {
+            "QEMU"
+        } else {
+            "Apple Virtualization"
+        }
     }
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            arch: Arch::host().unwrap_or(Arch::Arm64),
+            arch: arch(),
             disk_format: DiskFormat::Raw,
-            // Apple's framework boots any UEFI operating system for the host's
-            // architecture, but Windows needs a TPM and drivers it doesn't
-            // provide, so we only offer Linux (and "other" UEFI systems).
-            guests: &[GuestOs::Linux, GuestOs::Other],
-            tpm: false,
+            guests: &[GuestOs::Linux, GuestOs::Windows, GuestOs::Other],
+            // Windows VMs (QEMU) get a TPM; `provision` refuses one for
+            // Apple-framework VMs.
+            tpm: true,
             secure_boot: false,
         }
     }
@@ -56,10 +78,19 @@ impl Hypervisor for AppleVirtualization {
             ),
             None => check.fail("couldn't check lodge's code signature (codesign not found)"),
         }
+        lodge_qemu::check_host(&mut check, arch());
         check
     }
 
     fn provision(&self, vm: &VmBundle) -> Result<()> {
+        if uses_qemu(&vm.config) {
+            return lodge_qemu::provision(vm, &Tools::locate(vm.config.arch)?);
+        }
+        if vm.config.tpm {
+            return Err(Error::Unsupported(
+                "on a Mac only Windows VMs get a TPM; create this one with --no-tpm".into(),
+            ));
+        }
         lodge_core::disk::create_sparse_raw(&vm.disk_path(), vm.config.disk.size_bytes)?;
         config::create_firmware_files(vm)
     }
@@ -72,6 +103,14 @@ impl Hypervisor for AppleVirtualization {
     }
 
     fn start(&self, vm: &VmBundle, opts: &RunOptions) -> Result<()> {
+        if uses_qemu(&vm.config) {
+            let display = if opts.headless {
+                Display::Serial
+            } else {
+                Display::Window
+            };
+            return lodge_qemu::run(vm, &Tools::locate(vm.config.arch)?, Accel::Hvf, display);
+        }
         if let Some(pid) = lock::running_pid(vm) {
             return Err(Error::Backend(format!(
                 "'{}' is already running (process {pid})",
@@ -82,6 +121,9 @@ impl Hypervisor for AppleVirtualization {
     }
 
     fn stop(&self, vm: &VmBundle, force: bool) -> Result<()> {
+        if uses_qemu(&vm.config) {
+            return lodge_qemu::stop(vm, force);
+        }
         let pid =
             lock::running_pid(vm).ok_or_else(|| Error::Backend(format!("'{}' isn't running", vm.name())))?;
         // SIGTERM asks the running `lodge start` to press the VM's power
@@ -101,6 +143,9 @@ impl Hypervisor for AppleVirtualization {
     }
 
     fn state(&self, vm: &VmBundle) -> Result<VmState> {
+        if uses_qemu(&vm.config) {
+            return Ok(lodge_qemu::state(vm));
+        }
         Ok(if lock::running_pid(vm).is_some() {
             VmState::Running
         } else {

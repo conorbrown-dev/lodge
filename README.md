@@ -7,6 +7,7 @@ a window.
 | Host | Hypervisor Lodge uses | Guests in v0.1 |
 | --- | --- | --- |
 | macOS 13+ on Apple Silicon (or Intel) | Apple's Virtualization framework, called directly from Rust | Linux for the host's chip (ARM64 on an M1) |
+| macOS on Apple Silicon | QEMU on Apple's Hypervisor framework, with a virtual TPM | Windows 11 for ARM |
 | Windows 10/11 Pro, Enterprise or Education | Hyper-V | Windows (with Secure Boot and a virtual TPM, so Windows 11 installs) and x86-64 Linux |
 
 Linux hosts aren't supported yet; there the CLI works for creating and listing
@@ -19,13 +20,13 @@ what comes next.
 
 ```
 lodge doctor                         check this computer is ready
-lodge create <name> --iso <file>     make a VM (options: --os, --cpus, --memory, --disk, --resolution, --tpm)
+lodge create <name> --iso <file>     make a VM (options: --os, --cpus, --memory, --disk, --resolution, --tpm, --drivers-iso)
 lodge list                           all VMs and their state
 lodge info <name>                    one VM's settings
 lodge start <name>                   boot it in a window (--headless for a serial console on macOS)
 lodge stop <name>                    ask the guest to shut down (--force turns it off)
-lodge set <name> --memory 8G         change CPUs, memory or ISO while stopped
-lodge eject <name>                   detach the installer once the OS is installed
+lodge set <name> --memory 8G         change CPUs, memory or ISOs while stopped
+lodge eject <name>                   detach the installer (and drivers ISO) once the OS is installed
 lodge delete <name>                  delete the VM and its disk (asks you to type the name)
 ```
 
@@ -64,7 +65,54 @@ folder (for example an external drive).
    ```
 
 If something fails, the guest's serial output is in `serial.log` in the VM's
-folder.
+folder. Set `LODGE_DEBUG=1` to print the QEMU command for Windows VMs.
+
+## Windows 11 on a Mac (Apple Silicon)
+
+Apple's Virtualization framework can't run Windows: it has no TPM chip, and
+its virtual hardware has no Windows drivers. So for Windows guests Lodge runs
+QEMU instead, still on Apple's hypervisor, so the CPU runs at full speed. Its
+screen is a plain one with no 3D acceleration, so expect it to feel slower
+than Parallels for graphics.
+
+1. Install QEMU and swtpm (the virtual TPM chip), then build and sign as
+   above and check `lodge doctor` shows no warnings for Windows VMs:
+   ```
+   brew install qemu swtpm
+   ./target/release/lodge doctor
+   ```
+2. Download two ISOs:
+   - **Windows 11 for ARM64** from Microsoft's Windows 11 download page
+     (pick the Arm64 ISO, not the usual x64 one).
+   - **virtio-win**, the drivers Windows needs for the network card, from
+     the Fedora virtio-win project ("latest-virtio/virtio-win.iso").
+3. Create and start the VM:
+   ```
+   ./target/release/lodge create win11 --os windows --iso ~/Downloads/<Win11 Arm64>.iso --drivers-iso ~/Downloads/virtio-win.iso
+   ./target/release/lodge start win11
+   ```
+   A QEMU window opens. Click in it and press a key when it says "Press any
+   key to boot from CD or DVD" (it only waits a few seconds; if you miss it,
+   `lodge stop win11 --force` and start again).
+4. Windows setup needs two nudges, because Lodge's firmware has no Secure
+   Boot and the network driver isn't in Windows yet:
+   - On the **first setup screen** (language), before clicking Next, press
+     Shift+F10, type `regedit`, and under `HKEY_LOCAL_MACHINE\SYSTEM\Setup`
+     create a key named `LabConfig` with a DWORD value
+     `BypassSecureBootCheck` set to `1`. Close regedit and carry on. (The TPM
+     check passes on its own.) Some setup screens have no Back button, which
+     is why this comes first.
+   - At the **network** step, press Shift+F10 and run `OOBE\BYPASSNRO`.
+     The VM restarts; then choose "I don't have internet" and make a local
+     account.
+5. Once on the desktop, open Device Manager, right-click the Ethernet
+   controller, choose Update driver, and browse to the `NetKVM` folder on
+   the virtio-win drive. Then `lodge stop win11`, `lodge eject win11`, and
+   start it again.
+
+The screen starts at 800x600. To make it bigger, press Esc (or F2) while
+the TianoCore logo shows, then Device Manager > OVMF Platform Configuration >
+Change Preferred Resolution.
 
 ## Trying it on Windows
 
@@ -102,6 +150,7 @@ command runs.
 
 ```
 cargo test --workspace                      # all tests (no hypervisor needed)
+cargo test -p lodge-qemu -- --ignored       # boots QEMU's firmware and TPM (needs QEMU and swtpm)
 cargo clippy --workspace --all-targets      # lints
 LODGE_BACKEND=none cargo run -- list        # try the CLI without a hypervisor
 ```

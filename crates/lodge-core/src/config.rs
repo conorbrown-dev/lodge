@@ -168,14 +168,19 @@ pub struct VmConfig {
     /// An installer ISO attached as a removable drive. `None` once ejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_media: Option<PathBuf>,
+    /// A second ISO with drivers, e.g. virtio-win for Windows on a Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drivers_media: Option<PathBuf>,
     #[serde(default)]
     pub display: DisplayConfig,
     #[serde(default)]
     pub network: NetworkConfig,
-    /// Only meaningful on Hyper-V today; Apple's framework has no Secure Boot.
+    /// Only meaningful on Hyper-V today; Apple's framework and Lodge's QEMU
+    /// setup have no Secure Boot.
     #[serde(default = "default_true")]
     pub secure_boot: bool,
-    /// Virtual TPM, needed by Windows 11. Hyper-V only for now.
+    /// Virtual TPM, needed by Windows 11. Hyper-V on Windows; QEMU with
+    /// swtpm for Windows VMs on a Mac.
     #[serde(default)]
     pub tpm: bool,
 }
@@ -194,6 +199,7 @@ pub struct NewVm {
     pub memory_bytes: Option<u64>,
     pub disk_bytes: Option<u64>,
     pub install_media: Option<PathBuf>,
+    pub drivers_media: Option<PathBuf>,
     pub display: Option<DisplayConfig>,
     pub network: NetworkMode,
     pub tpm: Option<bool>,
@@ -227,6 +233,7 @@ impl VmConfig {
                 format: disk_format,
             },
             install_media: req.install_media,
+            drivers_media: req.drivers_media,
             display: req.display.unwrap_or_default(),
             network: NetworkConfig {
                 mode: req.network,
@@ -322,6 +329,7 @@ mod tests {
             memory_bytes: None,
             disk_bytes: None,
             install_media: Some("/isos/ubuntu.iso".into()),
+            drivers_media: None,
             display: None,
             network: NetworkMode::Nat,
             tpm: None,

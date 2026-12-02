@@ -196,6 +196,7 @@ mod tests {
                 memory_bytes: Some(1 << 30),
                 disk_bytes: Some(2 << 30),
                 install_media: None,
+                drivers_media: None,
                 display: None,
                 network: NetworkMode::Nat,
                 tpm: None,

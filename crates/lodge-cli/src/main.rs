@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 
-use lodge_core::backend::{Hypervisor, RunOptions, validate_for_host};
+use lodge_core::backend::{Hypervisor, Level, RunOptions, validate_for_host};
 use lodge_core::config::{DisplayConfig, GuestOs, NetworkMode, NewVm, VmConfig};
 use lodge_core::host::HostInfo;
 use lodge_core::library::Library;
@@ -33,6 +33,9 @@ enum Command {
         /// Installer ISO to boot from (e.g. an Ubuntu or Windows ISO)
         #[arg(long)]
         iso: Option<PathBuf>,
+        /// A second ISO with drivers, e.g. virtio-win for Windows on a Mac
+        #[arg(long)]
+        drivers_iso: Option<PathBuf>,
         /// Guest operating system: linux, windows or other
         #[arg(long, default_value = "linux")]
         os: GuestOs,
@@ -50,7 +53,7 @@ enum Command {
         /// Give the VM no network card
         #[arg(long)]
         no_network: bool,
-        /// Add a virtual TPM (default on for Windows guests; Hyper-V only)
+        /// Add a virtual TPM (default on for Windows guests)
         #[arg(long, overrides_with = "no_tpm")]
         tpm: bool,
         #[arg(long)]
@@ -74,7 +77,7 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// Change a stopped VM's CPUs, memory or installer ISO
+    /// Change a stopped VM's CPUs, memory or ISOs
     Set {
         name: String,
         #[arg(long)]
@@ -83,8 +86,10 @@ enum Command {
         memory: Option<String>,
         #[arg(long)]
         iso: Option<PathBuf>,
+        #[arg(long)]
+        drivers_iso: Option<PathBuf>,
     },
-    /// Detach the installer ISO so the VM boots from its own disk
+    /// Detach the installer and driver ISOs so the VM boots from its own disk
     Eject { name: String },
     /// Delete a VM and its disk
     #[command(alias = "rm")]
@@ -104,7 +109,7 @@ fn backend() -> Box<dyn Hypervisor> {
         return Box::new(lodge_core::backend::NoHypervisor);
     }
     #[cfg(target_os = "macos")]
-    return Box::new(lodge_macos::AppleVirtualization);
+    return Box::new(lodge_macos::MacHost);
     #[cfg(windows)]
     return Box::new(lodge_windows::HyperV);
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -127,6 +132,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Create {
             name,
             iso,
+            drivers_iso,
             os,
             cpus,
             memory,
@@ -143,6 +149,7 @@ fn run(cli: Cli) -> Result<()> {
                 memory_bytes: memory.as_deref().map(parse_size).transpose()?,
                 disk_bytes: disk.as_deref().map(parse_size).transpose()?,
                 install_media: iso.as_deref().map(absolute_iso).transpose()?,
+                drivers_media: drivers_iso.as_deref().map(absolute_iso).transpose()?,
                 display: resolution.as_deref().map(parse_resolution).transpose()?,
                 network: if no_network {
                     NetworkMode::None
@@ -166,7 +173,7 @@ fn run(cli: Cli) -> Result<()> {
             for w in validate_for_host(&vm.config, &hv.capabilities(), &HostInfo::detect())? {
                 eprintln!("warning: {w}");
             }
-            println!("Starting '{}' with {}...", vm.name(), hv.name());
+            println!("Starting '{}' with {}...", vm.name(), hv.engine(&vm.config));
             hv.start(&vm, &RunOptions { headless })?;
             Ok(())
         }
@@ -185,8 +192,10 @@ fn run(cli: Cli) -> Result<()> {
             cpus,
             memory,
             iso,
+            drivers_iso,
         } => {
             let iso = iso.as_deref().map(absolute_iso).transpose()?;
+            let drivers_iso = drivers_iso.as_deref().map(absolute_iso).transpose()?;
             let memory = memory.as_deref().map(parse_size).transpose()?;
             edit(hv.as_ref(), &library, &name, |cfg| {
                 if let Some(c) = cpus {
@@ -198,9 +207,15 @@ fn run(cli: Cli) -> Result<()> {
                 if iso.is_some() {
                     cfg.install_media = iso.clone();
                 }
+                if drivers_iso.is_some() {
+                    cfg.drivers_media = drivers_iso.clone();
+                }
             })
         }
-        Command::Eject { name } => edit(hv.as_ref(), &library, &name, |cfg| cfg.install_media = None),
+        Command::Eject { name } => edit(hv.as_ref(), &library, &name, |cfg| {
+            cfg.install_media = None;
+            cfg.drivers_media = None;
+        }),
         Command::Delete { name, yes } => {
             let vm = library.get(&name)?;
             if !yes && !confirm_delete(vm.name(), &vm.dir)? {
@@ -229,7 +244,12 @@ fn doctor(hv: &dyn Hypervisor, library: &Library) -> Result<()> {
     println!("VMs are stored in {}\n", library.root().display());
     let check = hv.check_host();
     for f in &check.findings {
-        println!("  [{}] {}", if f.ok { " ok " } else { "FAIL" }, f.message);
+        let tag = match f.level {
+            Level::Ok => " ok ",
+            Level::Warn => "warn",
+            Level::Fail => "FAIL",
+        };
+        println!("  [{tag}] {}", f.message);
     }
     if check.ready() {
         println!("\nReady to run VMs.");
@@ -310,6 +330,10 @@ fn info(hv: &dyn Hypervisor, library: &Library, name: &str) -> Result<()> {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "none".into())
     );
+    if let Some(d) = &c.drivers_media {
+        println!("Drivers:    {}", d.display());
+    }
+    println!("Engine:     {}", hv.engine(c));
     println!("Display:    {}x{}", c.display.width, c.display.height);
     println!(
         "Network:    {}",

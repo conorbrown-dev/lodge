@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/lodge-core", "crates/lodge-macos", "crates/lodge-windows", "crates/lodge-cli"]
+members = ["crates/lodge-core", "crates/lodge-macos", "crates/lodge-windows", "crates/lodge-qemu", "crates/lodge-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ rust-version = "1.85"
 lodge-core = { path = "crates/lodge-core" }
 lodge-macos = { path = "crates/lodge-macos" }
 lodge-windows = { path = "crates/lodge-windows" }
+lodge-qemu = { path = "crates/lodge-qemu" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 thiserror = "2"

@@ -21,10 +21,19 @@ pub struct Capabilities {
     pub secure_boot: bool,
 }
 
+/// How a `lodge doctor` line reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Ok,
+    /// Something only some VMs need (e.g. QEMU for Windows on a Mac).
+    Warn,
+    Fail,
+}
+
 /// One line of `lodge doctor` output.
 #[derive(Debug, Clone)]
 pub struct Finding {
-    pub ok: bool,
+    pub level: Level,
     pub message: String,
 }
 
@@ -34,20 +43,24 @@ pub struct HostCheck {
 }
 
 impl HostCheck {
-    pub fn pass(&mut self, msg: impl Into<String>) {
+    fn push(&mut self, level: Level, msg: impl Into<String>) {
         self.findings.push(Finding {
-            ok: true,
+            level,
             message: msg.into(),
         });
+    }
+    pub fn pass(&mut self, msg: impl Into<String>) {
+        self.push(Level::Ok, msg);
+    }
+    pub fn warn(&mut self, msg: impl Into<String>) {
+        self.push(Level::Warn, msg);
     }
     pub fn fail(&mut self, msg: impl Into<String>) {
-        self.findings.push(Finding {
-            ok: false,
-            message: msg.into(),
-        });
+        self.push(Level::Fail, msg);
     }
+    /// Ready unless something failed; warnings only affect some VMs.
     pub fn ready(&self) -> bool {
-        self.findings.iter().all(|f| f.ok)
+        self.findings.iter().all(|f| f.level != Level::Fail)
     }
 }
 
@@ -95,6 +108,11 @@ pub struct RunOptions {
 pub trait Hypervisor {
     /// Short human name, e.g. "Apple Virtualization".
     fn name(&self) -> &'static str;
+    /// The engine that runs this particular VM, when a backend has more
+    /// than one (the Mac uses QEMU for Windows guests).
+    fn engine(&self, _cfg: &VmConfig) -> &'static str {
+        self.name()
+    }
     fn capabilities(&self) -> Capabilities;
     /// Everything `lodge doctor` checks: OS version, hypervisor enabled,
     /// permissions, signing.

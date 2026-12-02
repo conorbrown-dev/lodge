@@ -239,6 +239,7 @@ mod tests {
                 memory_bytes: Some(8 << 30),
                 disk_bytes: Some(64 << 30),
                 install_media: iso.map(Into::into),
+                drivers_media: None,
                 display: None,
                 network: NetworkMode::Nat,
                 tpm: None,

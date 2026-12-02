@@ -1,6 +1,8 @@
 # Builds and tests on all three OSes. The macOS and Windows jobs are the
 # only place the platform backends are linked and unit-tested automatically;
-# booting a VM still needs a real Mac or Windows PC.
+# booting a VM still needs a real Mac or Windows PC. On Linux, the QEMU engine
+# (used for Windows VMs on a Mac) boots its firmware and TPM with QEMU's
+# software CPU, which checks the whole QEMU command line for real.
 name: CI
 on:
   push:
@@ -20,3 +22,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --release -p lodge-cli
+      - name: QEMU engine smoke test
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm swtpm qemu-efi-aarch64
+          cargo test -p lodge-qemu -- --ignored

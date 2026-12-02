@@ -10,9 +10,13 @@
 //! One important difference from Hyper-V: the VM runs *inside our process*.
 //! There is no background service, so `lodge start` stays open (with the VM's
 //! window) for as long as the VM runs, and `lodge stop` signals that process.
+//!
+//! Windows guests are the exception: Apple's framework can't give them a TPM
+//! or hardware they have drivers for, so the Mac backend runs them with QEMU
+//! (see the `lodge-qemu` crate), still on Apple's hypervisor underneath.
 
 #[cfg(target_os = "macos")]
 mod imp;
 
 #[cfg(target_os = "macos")]
-pub use imp::AppleVirtualization;
+pub use imp::MacHost;
