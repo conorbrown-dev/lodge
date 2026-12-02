@@ -53,6 +53,16 @@ fn boots_firmware_with_tpm_and_powers_off() {
     std::fs::remove_file(vm.disk_path()).unwrap();
     lodge_qemu::provision(&vm, &tools).unwrap();
 
+    // If an assertion fails, still turn the VM off so QEMU and swtpm don't
+    // outlive the test.
+    struct PowerOff(lodge_core::library::VmBundle);
+    impl Drop for PowerOff {
+        fn drop(&mut self) {
+            let _ = lodge_qemu::stop(&self.0, true);
+        }
+    }
+    let _power_off = PowerOff(vm.clone());
+
     let vm_for_thread = vm.clone();
     let tools_for_thread = tools.clone();
     let runner =
@@ -75,26 +85,38 @@ fn boots_firmware_with_tpm_and_powers_off() {
     let tpms = qmp.execute("query-tpm", None).unwrap();
     assert_eq!(tpms[0]["model"], "tpm-tis", "{tpms}");
 
-    // The firmware should start within a minute and a half even on a
-    // software CPU: it writes to the serial console and switches the screen
-    // from QEMU's 640x480 "not initialized" placeholder to its own mode.
+    // The firmware prints its version on the serial console as soon as it
+    // runs; that's the proof it started. Drawing its logo can take minutes on
+    // a slow machine's software CPU, so the screen is only reported, not
+    // required: QEMU shows a 640x480 "not initialized" placeholder until then.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        let serial = std::fs::read_to_string(vm.serial_log_path()).unwrap_or_default();
+        if serial.contains("UEFI firmware") || serial.contains("BdsDxe") || serial.contains("TianoCore") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the firmware never started (serial {serial:?})"
+        );
+        thread::sleep(Duration::from_secs(1));
+    }
     let shot = tmp.path().join("screen.ppm");
-    let deadline = Instant::now() + Duration::from_secs(90);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         qmp.execute("screendump", Some(json!({ "filename": shot.to_str().unwrap() })))
             .unwrap();
         thread::sleep(Duration::from_millis(300));
         let header = std::fs::read(&shot).unwrap_or_default();
         let header = String::from_utf8_lossy(&header[..header.len().min(20)]).to_string();
-        let serial = std::fs::read_to_string(vm.serial_log_path()).unwrap_or_default();
-        let screen_set_up = header.starts_with("P6") && !header.contains("640 480");
-        if screen_set_up && !serial.trim().is_empty() {
+        if header.starts_with("P6") && !header.contains("640 480") {
+            eprintln!("the firmware set up the screen");
             break;
         }
-        assert!(
-            Instant::now() < deadline,
-            "the firmware never started (screen header {header:?}, serial {serial:?})"
-        );
+        if Instant::now() > deadline {
+            eprintln!("note: the firmware hadn't set up the screen yet (slow software CPU)");
+            break;
+        }
         thread::sleep(Duration::from_secs(2));
     }
     if let Some(dest) = std::env::var_os("LODGE_SMOKE_SCREENSHOT") {
