@@ -158,7 +158,9 @@ pub fn build_args(vm: &VmBundle, accel: Accel, display: Display) -> Result<Vec<S
     match cfg.network.mode {
         NetworkMode::Nat => {
             push(&mut a, "-netdev", "user,id=net0");
-            let mut dev = "virtio-net-pci,netdev=net0".to_string();
+            // `romfile=` skips the card's network-boot ROM: Windows doesn't
+            // need it, and some QEMU installs don't ship it.
+            let mut dev = "virtio-net-pci,netdev=net0,romfile=".to_string();
             if let Some(mac) = &cfg.network.mac_address {
                 dev.push_str(&format!(",mac={mac}"));
             }
@@ -254,15 +256,18 @@ mod tests {
         assert!(s.contains("-device nvme,drive=disk0"));
         assert!(s.contains("-device tpm-tis-device,tpmdev=tpm0"));
         assert!(s.contains("-rtc base=localtime"));
-        assert!(s.contains("virtio-net-pci,netdev=net0,mac="));
+        assert!(s.contains("virtio-net-pci,netdev=net0,romfile=,mac="));
         assert!(!s.contains("-display"));
     }
 
     #[test]
     fn commas_in_paths_are_doubled() {
-        let a = build_args(&vm(GuestOs::Windows, false), Accel::Hvf, Display::Window).unwrap();
+        let v = vm(GuestOs::Windows, false);
+        let a = build_args(&v, Accel::Hvf, Display::Window).unwrap();
         let s = joined(&a);
-        assert!(s.contains("file=/vms/my,,vm/disk.img"), "{s}");
+        let disk = v.disk_path().to_string_lossy().replace(',', ",,");
+        assert!(disk.contains("my,,vm"));
+        assert!(s.contains(&format!("file={disk}")), "{s}");
         assert!(!s.contains("tpm"));
     }
 
