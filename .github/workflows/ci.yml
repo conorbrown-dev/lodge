@@ -1,0 +1,22 @@
+# Builds and tests on all three OSes. The macOS and Windows jobs are the
+# only place the platform backends are linked and unit-tested automatically;
+# booting a VM still needs a real Mac or Windows PC.
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo build --release -p lodge-cli

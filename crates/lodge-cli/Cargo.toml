@@ -1,0 +1,25 @@
+[package]
+name = "lodge-cli"
+description = "Lightweight local VM manager for macOS (Apple Virtualization) and Windows (Hyper-V)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "lodge"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+lodge-core.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+lodge-macos.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+lodge-windows.workspace = true
+
+[dev-dependencies]
+assert_cmd = "2.2.2"
+tempfile = "3.27.0"
